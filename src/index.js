@@ -2437,7 +2437,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     return;
   }
   /* ---------- CONFIRM DEAL BUTTON (ADMIN) ---------- */
-  if (interaction.isButton() && interaction.customId === 'confirm_deal') {
+  if (interaction.isButton() && ['confirm_deal', 'confirm_deal_closed'].includes(interaction.customId)) {
     const memberRoles = interaction.member.roles.cache.map((role) => role.id);
     const isAdmin = ADMIN_ROLE_IDS.some((roleId) => roleId && memberRoles.includes(roleId));
     if (!isAdmin) return interaction.reply({ content: '❌ You are not authorized to confirm the deal.' });
@@ -2488,6 +2488,41 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
     if (sellerData?.dealConfirmed) return interaction.editReply({ content: '⚠️ This deal has already been confirmed.' });
     if (!sellerData || !sellerData.orderRecordId || !sellerData.sellerRecordId) return interaction.editReply({ content: '❌ Missing claimed Seller or Order ID.' });
+    /*
+      The store closed the order after it was claimed.
+
+      Not refused: once a deal is claimed the store can no longer cancel, so
+      a store that ships it from Shopify anyway still owes us the pair. But
+      ORD-041356 was confirmed without anybody seeing it was closed, so the
+      admin is asked first. Only he sees the question - the seller is in this
+      channel too.
+    */
+    if (interaction.customId === 'confirm_deal') {
+      const closedStatus = await base(ORDER_TABLE_NAME)
+        .find(sellerData.orderRecordId)
+        .then((record) => String(record.get('Fulfillment Status') || '').trim())
+        .catch((err) => {
+          console.warn('Could not check whether the order is still open:', err.message);
+          return '';
+        });
+
+      if (['Store Fulfilled', 'Cancelled', 'Returned'].includes(closedStatus)) {
+        await interaction.deleteReply().catch(() => null);
+        await interaction.followUp({
+          content:
+            `⚠️ This order is already **${closedStatus}**. ` +
+            'Only confirm if the store still has to take this pair, for example because it closed the order after the claim. ' +
+            'Otherwise close the ticket.',
+          components: [
+            new ActionRowBuilder().addComponents(
+              new ButtonBuilder().setCustomId('confirm_deal_closed').setLabel('Confirm anyway').setStyle(ButtonStyle.Danger)
+            )
+          ],
+          flags: 64
+        });
+        return;
+      }
+    }
     /*
       A Quick Deal is confirmed on the strength of the seller's photos, so
       one has to be there. A Snapshot has no photo wall - it is a fixed price
